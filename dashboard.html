@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en" data-page="dashboard">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dashboard | Account Portal</title>
+  <!-- Inline SVG favicon so browsers do not log a /favicon.ico 404 error -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='11' width='18' height='11' rx='2' ry='2'/%3E%3Cpath d='M7 11V7a5 5 0 0 1 10 0v4'/%3E%3C/svg%3E">
+  <!-- Common stylesheet -->
+  <link rel="stylesheet" href="style.css">
+  <!-- Main JavaScript loaded early to protect the dashboard before content renders -->
+  <script src="script.js"></script>
+</head>
+<body class="dashboard-page">
+  <!-- Top Navigation Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-badge" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+        </span>
+        <span class="brand-name">Account Portal</span>
+      </div>
+
+      <button type="button" id="logoutButton" class="btn btn-outline">
+        Logout
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Dashboard Content -->
+  <main class="dashboard-container">
+    <!-- Welcome & Status Header -->
+    <section class="welcome-card">
+      <div class="welcome-text">
+        <div class="status-badge" role="status">
+          <span class="status-dot" aria-hidden="true"></span>
+          Login Successful
+        </div>
+        <h1>Welcome to Dashboard</h1>
+        <p class="subtitle">
+          You are securely signed in as <strong id="headerUserEmail">user@example.com</strong>.
+        </p>
+      </div>
+    </section>
+
+    <!-- User Profile & Session Info Grid -->
+    <section class="dashboard-grid" aria-label="Account Overview">
+      <!-- User Profile Card -->
+      <article class="info-card profile-card">
+        <h2 class="card-title">User Profile</h2>
+        <div class="profile-header">
+          <div id="userAvatar" class="avatar" aria-hidden="true">U</div>
+          <div class="profile-details">
+            <p id="profileName" class="profile-name">User</p>
+            <p id="profileEmail" class="profile-email">user@example.com</p>
+          </div>
+        </div>
+      </article>
+
+      <!-- Session Status Card -->
+      <article class="info-card">
+        <h2 class="card-title">Session Details</h2>
+        <dl class="detail-list">
+          <div class="detail-row">
+            <dt>Authentication</dt>
+            <dd class="text-success">Active</dd>
+          </div>
+          <div class="detail-row">
+            <dt>Email</dt>
+            <dd id="sessionEmail">user@example.com</dd>
+          </div>
+          <div class="detail-row">
+            <dt>Signed In At</dt>
+            <dd id="loginTime">-</dd>
+          </div>
+          <div class="detail-row">
+            <dt>Storage Type</dt>
+            <dd>sessionStorage</dd>
+          </div>
+        </dl>
+      </article>
+    </section>
+
+    <!-- Quick Action Footer Card -->
+    <section class="action-card">
+      <p>Finished reviewing your account? Sign out to end your current session.</p>
+      <button type="button" id="logoutButtonSecondary" class="btn btn-primary">
+        Logout of Account
+      </button>
+    </section>
+  </main>
+</body>
+</html>
