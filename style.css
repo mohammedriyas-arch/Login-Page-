@@ -201,6 +201,35 @@ html.auth-pending body {
   border-color: var(--info-border);
 }
 
+/* Resend Email Verification Link Button */
+.resend-link[hidden] {
+  display: none;
+}
+
+.resend-link {
+  display: inline-block;
+  margin: -10px 0 18px;
+  padding: 0;
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--primary);
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-decoration: underline;
+  transition: color var(--transition);
+}
+
+.resend-link:hover:not(:disabled) {
+  color: var(--primary-hover);
+}
+
+.resend-link:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 /* Form Elements */
 .form-group {
   margin-bottom: 18px;

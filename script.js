@@ -344,13 +344,34 @@
     const rememberMeCheckbox = document.getElementById("rememberMe");
     const forgotPasswordLink = document.getElementById("forgotPasswordLink");
     const statusMessage = document.getElementById("statusMessage");
+    const resendConfirmationBtn = document.getElementById("resendConfirmationBtn");
     const loginButton = document.getElementById("loginButton");
 
     let authMode = "signin"; // "signin" or "signup"
+    let unconfirmedEmail = "";
+
+    function hideResendButton() {
+      unconfirmedEmail = "";
+      if (resendConfirmationBtn) {
+        resendConfirmationBtn.hidden = true;
+        resendConfirmationBtn.disabled = false;
+        resendConfirmationBtn.textContent = "Resend verification email";
+      }
+    }
+
+    function showResendButton(email) {
+      unconfirmedEmail = email;
+      if (resendConfirmationBtn) {
+        resendConfirmationBtn.hidden = false;
+        resendConfirmationBtn.disabled = false;
+        resendConfirmationBtn.textContent = "Resend verification email";
+      }
+    }
 
     function setAuthMode(mode) {
       authMode = mode;
       hideStatusMessage(statusMessage);
+      hideResendButton();
       clearFieldError(emailInput, emailError);
       clearFieldError(passwordInput, passwordError);
 
@@ -421,6 +442,7 @@
     // 4. Clear field errors as the user types
     emailInput.addEventListener("input", function () {
       clearFieldError(emailInput, emailError);
+      hideResendButton();
     });
 
     passwordInput.addEventListener("input", function () {
@@ -443,10 +465,56 @@
       passwordInput.focus();
     });
 
-    // 6. Forgot Password link handler using Supabase Auth /auth/v1/recover
+    // 6. Resend email verification handler (shown when email is unconfirmed)
+    if (resendConfirmationBtn) {
+      resendConfirmationBtn.addEventListener("click", async function () {
+        const email = unconfirmedEmail || emailInput.value.trim();
+        if (!email || !EMAIL_REGEX.test(email)) {
+          showStatusMessage(
+            statusMessage,
+            "Please enter a valid email address first.",
+            "error"
+          );
+          hideResendButton();
+          return;
+        }
+
+        resendConfirmationBtn.disabled = true;
+        resendConfirmationBtn.textContent = "Sending...";
+
+        try {
+          const body = { type: "signup", email: email };
+          const redirectTo = getRedirectUrl();
+          if (redirectTo) {
+            body.options = { emailRedirectTo: redirectTo };
+          }
+          await supabaseRequest("/auth/v1/resend", {
+            method: "POST",
+            body: body
+          });
+          showStatusMessage(
+            statusMessage,
+            "Verification email sent to " + email + ". Please check your inbox and spam folder.",
+            "success"
+          );
+          hideResendButton();
+        } catch (error) {
+          showStatusMessage(
+            statusMessage,
+            formatAuthError(error, "recover"),
+            "error"
+          );
+          resendConfirmationBtn.disabled = false;
+          resendConfirmationBtn.textContent = "Resend verification email";
+        }
+      });
+    }
+
+    // 7. Forgot Password link handler using Supabase Auth /auth/v1/recover
     forgotPasswordLink.addEventListener("click", async function (event) {
       event.preventDefault();
       hideStatusMessage(statusMessage);
+      hideResendButton();
       clearFieldError(emailInput, emailError);
 
       const email = emailInput.value.trim();
@@ -500,6 +568,7 @@
 
       // Reset previous messages
       hideStatusMessage(statusMessage);
+      hideResendButton();
       clearFieldError(emailInput, emailError);
       clearFieldError(passwordInput, passwordError);
 
@@ -623,11 +692,14 @@
           }
         }
       } catch (error) {
-        showStatusMessage(
-          statusMessage,
-          formatAuthError(error, authMode),
-          "error"
-        );
+        const errorText = formatAuthError(error, authMode);
+        showStatusMessage(statusMessage, errorText, "error");
+
+        const rawError = (error && error.message ? error.message : "").toLowerCase();
+        if (rawError.includes("email not confirmed")) {
+          showResendButton(email);
+        }
+
         loginButton.disabled = false;
         loginButton.textContent = originalBtnText;
       }
