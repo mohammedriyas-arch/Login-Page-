@@ -78,6 +78,7 @@
         "Request failed. Please try again.";
       const err = new Error(message);
       err.status = response.status;
+      err.code = data && data.error_code ? data.error_code : "";
       throw err;
     }
 
@@ -265,11 +266,19 @@
 
   function formatAuthError(error, mode) {
     const raw = (error && error.message ? error.message : "").toLowerCase();
-    if (raw.includes("invalid login credentials") || raw.includes("invalid_credentials")) {
+    const code = (error && error.code ? error.code : "").toLowerCase();
+    if (
+      code === "invalid_credentials" ||
+      raw.includes("invalid login credentials") ||
+      raw.includes("invalid_credentials")
+    ) {
       return "Invalid email or password. Please check your credentials or create an account.";
     }
-    if (raw.includes("email not confirmed")) {
+    if (code === "email_not_confirmed" || raw.includes("email not confirmed")) {
       return "Please confirm your email address using the verification link before signing in.";
+    }
+    if (code === "over_email_send_rate_limit" || raw.includes("rate limit")) {
+      return "Too many email requests. Please wait a minute before trying again.";
     }
     if (raw.includes("user already registered") || raw.includes("already exists")) {
       return "An account with this email already exists. Please switch to Sign In.";
@@ -696,7 +705,8 @@
         showStatusMessage(statusMessage, errorText, "error");
 
         const rawError = (error && error.message ? error.message : "").toLowerCase();
-        if (rawError.includes("email not confirmed")) {
+        const errCode = (error && error.code ? error.code : "").toLowerCase();
+        if (errCode === "email_not_confirmed" || rawError.includes("email not confirmed")) {
           showResendButton(email);
         }
 
