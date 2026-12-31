@@ -1,20 +1,31 @@
 /* =====================================================
-   Login, Validation, Session & Logout Functionality
-   Pure Vanilla JavaScript (No frameworks or backend)
+   Login, Signup, Validation, Session & Logout Logic
+   Connected to Supabase Auth (Pure Vanilla JavaScript)
    ===================================================== */
 
 (function () {
   "use strict";
 
+  /*
+   * Public Supabase client configuration.
+   * NOTE: Only use PROJECT_URL and the public PUBLISHABLE_KEY in browser code.
+   * NEVER put DATABASE_PASSWORD or any secret/service_role key here.
+   */
+  const SUPABASE_URL = "https://xqxmrguattmoqpdcdive.supabase.co";
+  const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_eNNoKVL1Fn7KIHAt1hHTtA_P2Wkvhki";
+
   // Storage keys used across the application
   const SESSION_KEYS = {
-    isLoggedIn: "isLoggedIn",
-    userEmail: "userEmail",
-    loginTime: "loginTime",
+    accessToken: "sb_access_token",
+    refreshToken: "sb_refresh_token",
+    expiresAt: "sb_expires_at",
+    userEmail: "sb_user_email",
+    userId: "sb_user_id",
+    loginTime: "sb_login_time",
     logoutSuccess: "logoutSuccess"
   };
 
-  // Key in localStorage solely to remember the email when "Remember Me" is checked
+  // Key in localStorage solely to remember the email when "Remember Email" is checked
   const REMEMBERED_EMAIL_KEY = "rememberedEmail";
 
   // Standard email format pattern
@@ -23,28 +34,155 @@
   // Check which page is currently open using the data-page attribute on <html>
   const currentPage = document.documentElement.getAttribute("data-page");
 
-  /**
-   * Returns true if the current browser tab has an active login session.
-   */
-  function isAuthenticated() {
-    return (
-      sessionStorage.getItem(SESSION_KEYS.isLoggedIn) === "true" &&
-      Boolean(sessionStorage.getItem(SESSION_KEYS.userEmail))
+  /* ===================================================
+     Supabase REST Helper Functions
+     Note: sb_publishable_ keys are NOT JWTs, so they must
+     be passed ONLY in the "apikey" header. "Authorization"
+     is used only for a logged-in user's JWT access token.
+     =================================================== */
+
+  function buildHeaders(accessToken, extraHeaders) {
+    const headers = Object.assign(
+      {
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        "Content-Type": "application/json"
+      },
+      extraHeaders || {}
     );
+    if (accessToken) {
+      headers.Authorization = "Bearer " + accessToken;
+    }
+    return headers;
+  }
+
+  async function supabaseRequest(path, options) {
+    const opts = options || {};
+    const response = await fetch(SUPABASE_URL + path, {
+      method: opts.method || "GET",
+      headers: buildHeaders(opts.accessToken, opts.headers),
+      body: opts.body ? JSON.stringify(opts.body) : undefined
+    });
+
+    const contentType = response.headers.get("content-type") || "";
+    let data = null;
+    if (contentType.includes("application/json")) {
+      data = await response.json();
+    } else if (response.status !== 204) {
+      const text = await response.text();
+      data = text ? { message: text } : null;
+    }
+
+    if (!response.ok) {
+      const message =
+        (data && (data.error_description || data.msg || data.message || data.error)) ||
+        "Request failed. Please try again.";
+      const err = new Error(message);
+      err.status = response.status;
+      throw err;
+    }
+
+    return data;
+  }
+
+  /* ===================================================
+     Session Storage & Verification Helpers
+     =================================================== */
+
+  function saveAuthSession(authData) {
+    const expiresInSeconds = Number(authData.expires_in) || 3600;
+    const expiresAt = Date.now() + expiresInSeconds * 1000;
+    const user = authData.user || {};
+
+    sessionStorage.setItem(SESSION_KEYS.accessToken, authData.access_token);
+    if (authData.refresh_token) {
+      sessionStorage.setItem(SESSION_KEYS.refreshToken, authData.refresh_token);
+    }
+    sessionStorage.setItem(SESSION_KEYS.expiresAt, String(expiresAt));
+    if (user.email) {
+      sessionStorage.setItem(SESSION_KEYS.userEmail, user.email);
+    }
+    if (user.id) {
+      sessionStorage.setItem(SESSION_KEYS.userId, user.id);
+    }
+    if (!sessionStorage.getItem(SESSION_KEYS.loginTime)) {
+      sessionStorage.setItem(SESSION_KEYS.loginTime, new Date().toLocaleString());
+    }
+  }
+
+  function clearAuthSession() {
+    sessionStorage.removeItem(SESSION_KEYS.accessToken);
+    sessionStorage.removeItem(SESSION_KEYS.refreshToken);
+    sessionStorage.removeItem(SESSION_KEYS.expiresAt);
+    sessionStorage.removeItem(SESSION_KEYS.userEmail);
+    sessionStorage.removeItem(SESSION_KEYS.userId);
+    sessionStorage.removeItem(SESSION_KEYS.loginTime);
+  }
+
+  function getStoredAccessToken() {
+    return sessionStorage.getItem(SESSION_KEYS.accessToken);
+  }
+
+  function getStoredRefreshToken() {
+    return sessionStorage.getItem(SESSION_KEYS.refreshToken);
   }
 
   /**
-   * Immediately protect dashboard.html before the page body renders.
-   * Also prevent logged-in users from seeing the login form unnecessarily.
+   * Verifies the active access token directly with Supabase Auth (/auth/v1/user).
+   * Prevents bypassing login by editing sessionStorage flags in DevTools.
+   * Refreshes the session once if the access token has expired.
    */
+  async function getVerifiedUser() {
+    const token = getStoredAccessToken();
+    if (!token) {
+      return null;
+    }
+
+    try {
+      const user = await supabaseRequest("/auth/v1/user", {
+        method: "GET",
+        accessToken: token
+      });
+      if (user && user.id) {
+        return { user: user, accessToken: token };
+      }
+    } catch (error) {
+      // Token expired or invalid: attempt a single refresh if we have a refresh token
+      const refreshToken = getStoredRefreshToken();
+      if (refreshToken) {
+        try {
+          const refreshed = await supabaseRequest(
+            "/auth/v1/token?grant_type=refresh_token",
+            {
+              method: "POST",
+              body: { refresh_token: refreshToken }
+            }
+          );
+          if (refreshed && refreshed.access_token && refreshed.user) {
+            saveAuthSession(refreshed);
+            return { user: refreshed.user, accessToken: refreshed.access_token };
+          }
+        } catch (_refreshError) {
+          // Refresh failed; caller will clear session and redirect
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /* ===================================================
+     Early Page Guard (Runs Before Body Renders)
+     =================================================== */
+
   if (currentPage === "dashboard") {
-    if (!isAuthenticated()) {
-      document.documentElement.classList.add("auth-pending");
+    // Keep dashboard hidden until Supabase verifies the JWT session
+    document.documentElement.classList.add("auth-pending");
+    if (!getStoredAccessToken()) {
       window.location.replace("index.html");
       return;
     }
   } else if (currentPage === "login") {
-    if (isAuthenticated()) {
+    if (getStoredAccessToken()) {
       document.documentElement.classList.add("auth-pending");
       window.location.replace("dashboard.html");
       return;
@@ -55,7 +193,7 @@
    * Re-check authentication if the browser restores a page from Back/Forward cache.
    */
   window.addEventListener("pageshow", function (event) {
-    if (event.persisted && currentPage === "dashboard" && !isAuthenticated()) {
+    if (event.persisted && currentPage === "dashboard" && !getStoredAccessToken()) {
       document.documentElement.classList.add("auth-pending");
       window.location.replace("index.html");
     }
@@ -71,12 +209,9 @@
   });
 
   /* ===================================================
-     Helper Functions
+     UI Helper Functions
      =================================================== */
 
-  /**
-   * Displays a styled status banner message (success, error, or info).
-   */
   function showStatusMessage(element, message, type) {
     if (!element) return;
     element.textContent = message;
@@ -84,9 +219,6 @@
     element.hidden = false;
   }
 
-  /**
-   * Hides the status banner message.
-   */
   function hideStatusMessage(element) {
     if (!element) return;
     element.textContent = "";
@@ -94,9 +226,6 @@
     element.hidden = true;
   }
 
-  /**
-   * Shows an inline validation error message below an input field.
-   */
   function setFieldError(input, errorElement, message) {
     if (!input || !errorElement) return;
     errorElement.textContent = message;
@@ -104,9 +233,6 @@
     input.setAttribute("aria-invalid", "true");
   }
 
-  /**
-   * Clears the inline validation error message below an input field.
-   */
   function clearFieldError(input, errorElement) {
     if (!input || !errorElement) return;
     errorElement.textContent = "";
@@ -114,9 +240,6 @@
     input.removeAttribute("aria-invalid");
   }
 
-  /**
-   * Creates a readable display name from an email address (e.g., jane.doe@... -> Jane Doe).
-   */
   function formatDisplayName(email) {
     if (!email || !email.includes("@")) {
       return "User";
@@ -133,12 +256,86 @@
       .join(" ");
   }
 
+  function getRedirectUrl() {
+    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+      return window.location.origin + "/index.html";
+    }
+    return undefined;
+  }
+
+  function formatAuthError(error, mode) {
+    const raw = (error && error.message ? error.message : "").toLowerCase();
+    if (raw.includes("invalid login credentials") || raw.includes("invalid_credentials")) {
+      return "Invalid email or password. Please check your credentials or create an account.";
+    }
+    if (raw.includes("email not confirmed")) {
+      return "Please confirm your email address using the verification link before signing in.";
+    }
+    if (raw.includes("user already registered") || raw.includes("already exists")) {
+      return "An account with this email already exists. Please switch to Sign In.";
+    }
+    if (raw.includes("password should be at least")) {
+      return "Password must be at least 6 characters long.";
+    }
+    if (raw.includes("failed to fetch") || raw.includes("networkerror")) {
+      return "Unable to reach the authentication server. Please check your internet connection.";
+    }
+    if (mode === "signup") {
+      return error.message || "Could not create account. Please try again.";
+    }
+    return error.message || "Authentication failed. Please try again.";
+  }
+
   /* ===================================================
-     Login Page Logic (index.html)
+     Optional Supabase Database Logging (Best-Effort)
+     =================================================== */
+
+  async function recordLoginEvent(user, accessToken) {
+    const nowIso = new Date().toISOString();
+
+    // Update last_login_at in public.profiles (if table & RLS policies exist)
+    try {
+      await supabaseRequest(
+        "/rest/v1/profiles?id=eq." + encodeURIComponent(user.id),
+        {
+          method: "PATCH",
+          accessToken: accessToken,
+          headers: { Prefer: "return=minimal" },
+          body: { last_login_at: nowIso }
+        }
+      );
+    } catch (_err) {
+      // Ignore if optional profiles table is not set up yet
+    }
+
+    // Append entry to public.login_logs (if table & RLS policies exist)
+    try {
+      await supabaseRequest("/rest/v1/login_logs", {
+        method: "POST",
+        accessToken: accessToken,
+        headers: { Prefer: "return=minimal" },
+        body: {
+          user_id: user.id,
+          email: user.email,
+          logged_in_at: nowIso
+        }
+      });
+    } catch (_err) {
+      // Ignore if optional login_logs table is not set up yet
+    }
+  }
+
+  /* ===================================================
+     Login & Signup Page Logic (index.html)
      =================================================== */
 
   function initLoginPage() {
     const loginForm = document.getElementById("loginForm");
+    const loginHeading = document.getElementById("login-heading");
+    const loginSubtitle = document.getElementById("loginSubtitle");
+    const tabSignIn = document.getElementById("tabSignIn");
+    const tabSignUp = document.getElementById("tabSignUp");
+    const loginOptions = document.getElementById("loginOptions");
     const emailInput = document.getElementById("email");
     const passwordInput = document.getElementById("password");
     const emailError = document.getElementById("emailError");
@@ -148,6 +345,40 @@
     const forgotPasswordLink = document.getElementById("forgotPasswordLink");
     const statusMessage = document.getElementById("statusMessage");
     const loginButton = document.getElementById("loginButton");
+
+    let authMode = "signin"; // "signin" or "signup"
+
+    function setAuthMode(mode) {
+      authMode = mode;
+      hideStatusMessage(statusMessage);
+      clearFieldError(emailInput, emailError);
+      clearFieldError(passwordInput, passwordError);
+
+      const isSignIn = mode === "signin";
+      tabSignIn.classList.toggle("active", isSignIn);
+      tabSignUp.classList.toggle("active", !isSignIn);
+      tabSignIn.setAttribute("aria-selected", String(isSignIn));
+      tabSignUp.setAttribute("aria-selected", String(!isSignIn));
+
+      loginHeading.textContent = isSignIn ? "Sign In" : "Create Account";
+      loginSubtitle.textContent = isSignIn
+        ? "Access your Riyas Auth Demo dashboard using your registered account."
+        : "Register a new account with Supabase Auth (password min. 6 characters).";
+      loginButton.textContent = isSignIn ? "Login" : "Create Account";
+      passwordInput.setAttribute(
+        "autocomplete",
+        isSignIn ? "current-password" : "new-password"
+      );
+      loginOptions.classList.toggle("is-hidden", !isSignIn);
+    }
+
+    tabSignIn.addEventListener("click", function () {
+      setAuthMode("signin");
+    });
+
+    tabSignUp.addEventListener("click", function () {
+      setAuthMode("signup");
+    });
 
     // 1. Show logout success message if the user was redirected after logging out
     if (sessionStorage.getItem(SESSION_KEYS.logoutSuccess) === "true") {
@@ -159,14 +390,35 @@
       );
     }
 
-    // 2. Pre-fill remembered email address if saved previously
+    // 2. Check for recovery/confirmation tokens in URL hash (from Supabase emails)
+    if (window.location.hash && window.location.hash.includes("error_description=")) {
+      const hashParams = new URLSearchParams(window.location.hash.slice(1));
+      const hashError = hashParams.get("error_description");
+      if (hashError) {
+        showStatusMessage(statusMessage, hashError.replace(/\+/g, " "), "error");
+      }
+      history.replaceState(null, "", window.location.pathname);
+    } else if (window.location.hash && window.location.hash.includes("access_token=")) {
+      const hashParams = new URLSearchParams(window.location.hash.slice(1));
+      const tokenType = hashParams.get("type");
+      if (tokenType === "signup") {
+        showStatusMessage(
+          statusMessage,
+          "Email verified successfully! You can now sign in.",
+          "success"
+        );
+      }
+      history.replaceState(null, "", window.location.pathname);
+    }
+
+    // 3. Pre-fill remembered email address if saved previously
     const savedEmail = localStorage.getItem(REMEMBERED_EMAIL_KEY);
     if (savedEmail) {
       emailInput.value = savedEmail;
       rememberMeCheckbox.checked = true;
     }
 
-    // 3. Clear field errors as the user types
+    // 4. Clear field errors as the user types
     emailInput.addEventListener("input", function () {
       clearFieldError(emailInput, emailError);
     });
@@ -175,7 +427,7 @@
       clearFieldError(passwordInput, passwordError);
     });
 
-    // 4. Show / Hide Password toggle button
+    // 5. Show / Hide Password toggle button
     togglePasswordBtn.addEventListener("click", function () {
       const isCurrentlyHidden = passwordInput.type === "password";
       passwordInput.type = isCurrentlyHidden ? "text" : "password";
@@ -191,18 +443,59 @@
       passwordInput.focus();
     });
 
-    // 5. Forgot Password link handler
-    forgotPasswordLink.addEventListener("click", function (event) {
+    // 6. Forgot Password link handler using Supabase Auth /auth/v1/recover
+    forgotPasswordLink.addEventListener("click", async function (event) {
       event.preventDefault();
-      showStatusMessage(
-        statusMessage,
-        "Password recovery requires backend integration and email verification. For this frontend demo, you can sign in using any valid email and non-empty password.",
-        "info"
-      );
+      hideStatusMessage(statusMessage);
+      clearFieldError(emailInput, emailError);
+
+      const email = emailInput.value.trim();
+      if (email === "") {
+        setFieldError(
+          emailInput,
+          emailError,
+          "Enter your email address first to receive a password reset link."
+        );
+        emailInput.focus();
+        return;
+      }
+      if (!EMAIL_REGEX.test(email)) {
+        setFieldError(
+          emailInput,
+          emailError,
+          "Please enter a valid email address (e.g., name@example.com)."
+        );
+        emailInput.focus();
+        return;
+      }
+
+      try {
+        const redirectTo = getRedirectUrl();
+        const recoverPath = redirectTo
+          ? "/auth/v1/recover?redirect_to=" + encodeURIComponent(redirectTo)
+          : "/auth/v1/recover";
+
+        await supabaseRequest(recoverPath, {
+          method: "POST",
+          body: { email: email }
+        });
+
+        showStatusMessage(
+          statusMessage,
+          "If an account exists for " + email + ", a password reset link has been sent.",
+          "info"
+        );
+      } catch (error) {
+        showStatusMessage(
+          statusMessage,
+          formatAuthError(error, "recover"),
+          "error"
+        );
+      }
     });
 
-    // 6. Login form submit handler with validation
-    loginForm.addEventListener("submit", function (event) {
+    // 7. Login / Create Account form submit handler with real Supabase Auth
+    loginForm.addEventListener("submit", async function (event) {
       event.preventDefault();
 
       // Reset previous messages
@@ -231,9 +524,15 @@
       if (password.trim() === "") {
         setFieldError(passwordInput, passwordError, "Please enter your password.");
         isValid = false;
+      } else if (authMode === "signup" && password.length < 6) {
+        setFieldError(
+          passwordInput,
+          passwordError,
+          "Password must be at least 6 characters long."
+        );
+        isValid = false;
       }
 
-      // Stop if validation fails
       if (!isValid) {
         if (emailError.textContent !== "") {
           emailInput.focus();
@@ -243,32 +542,95 @@
         return;
       }
 
-      // Handle Remember Me preference for email convenience
+      // Save or clear remembered email convenience preference
       if (rememberMeCheckbox.checked) {
         localStorage.setItem(REMEMBERED_EMAIL_KEY, email);
       } else {
         localStorage.removeItem(REMEMBERED_EMAIL_KEY);
       }
 
-      // Save login session in sessionStorage
-      const formattedTime = new Date().toLocaleString();
-      sessionStorage.setItem(SESSION_KEYS.isLoggedIn, "true");
-      sessionStorage.setItem(SESSION_KEYS.userEmail, email);
-      sessionStorage.setItem(SESSION_KEYS.loginTime, formattedTime);
-
-      // Show success message and disable submit button while redirecting
-      showStatusMessage(
-        statusMessage,
-        "Login successful! Redirecting to your dashboard...",
-        "success"
-      );
+      // Disable submit button during API request
+      const originalBtnText = authMode === "signin" ? "Login" : "Create Account";
       loginButton.disabled = true;
-      loginButton.textContent = "Redirecting...";
+      loginButton.textContent = authMode === "signin" ? "Signing in..." : "Creating account...";
 
-      // Brief pause so the user sees the login success message before redirect
-      window.setTimeout(function () {
-        window.location.replace("dashboard.html");
-      }, 800);
+      try {
+        if (authMode === "signin") {
+          const authData = await supabaseRequest(
+            "/auth/v1/token?grant_type=password",
+            {
+              method: "POST",
+              body: { email: email, password: password }
+            }
+          );
+
+          if (!authData || !authData.access_token || !authData.user) {
+            throw new Error("Invalid authentication response from server.");
+          }
+
+          clearAuthSession();
+          saveAuthSession(authData);
+
+          // Best-effort log to profiles / login_logs
+          await recordLoginEvent(authData.user, authData.access_token);
+
+          showStatusMessage(
+            statusMessage,
+            "Login successful! Redirecting to your dashboard...",
+            "success"
+          );
+          loginButton.textContent = "Redirecting...";
+
+          window.setTimeout(function () {
+            window.location.replace("dashboard.html");
+          }, 500);
+        } else {
+          const redirectTo = getRedirectUrl();
+          const signupPath = redirectTo
+            ? "/auth/v1/signup?redirect_to=" + encodeURIComponent(redirectTo)
+            : "/auth/v1/signup";
+
+          const signupData = await supabaseRequest(signupPath, {
+            method: "POST",
+            body: {
+              email: email,
+              password: password,
+              data: { full_name: formatDisplayName(email) }
+            }
+          });
+
+          if (signupData && signupData.access_token && signupData.user) {
+            clearAuthSession();
+            saveAuthSession(signupData);
+            await recordLoginEvent(signupData.user, signupData.access_token);
+
+            showStatusMessage(
+              statusMessage,
+              "Account created! Redirecting to your dashboard...",
+              "success"
+            );
+            window.setTimeout(function () {
+              window.location.replace("dashboard.html");
+            }, 600);
+          } else {
+            showStatusMessage(
+              statusMessage,
+              "Account created! Please check your email inbox to verify your account before signing in.",
+              "success"
+            );
+            loginButton.disabled = false;
+            loginButton.textContent = originalBtnText;
+          }
+        }
+      } catch (error) {
+        showStatusMessage(
+          statusMessage,
+          formatAuthError(error, authMode),
+          "error"
+        );
+        loginButton.disabled = false;
+        loginButton.textContent = originalBtnText;
+      }
     });
   }
 
@@ -276,46 +638,139 @@
      Dashboard Page Logic (dashboard.html)
      =================================================== */
 
-  function initDashboardPage() {
-    // Double-check session in case DOMContentLoaded fires after a state change
-    if (!isAuthenticated()) {
+  async function initDashboardPage() {
+    // Verify the JWT session directly with Supabase Auth before showing the page
+    const session = await getVerifiedUser();
+    if (!session) {
+      clearAuthSession();
       window.location.replace("index.html");
       return;
     }
 
-    const userEmail = sessionStorage.getItem(SESSION_KEYS.userEmail) || "";
-    const loginTime = sessionStorage.getItem(SESSION_KEYS.loginTime) || "Just now";
-    const displayName = formatDisplayName(userEmail);
+    // Reveal the verified dashboard page
+    document.documentElement.classList.remove("auth-pending");
 
-    // Populate user info safely using textContent
+    const user = session.user;
+    const accessToken = session.accessToken;
+    const userEmail = user.email || sessionStorage.getItem(SESSION_KEYS.userEmail) || "";
+    const loginTime = sessionStorage.getItem(SESSION_KEYS.loginTime) || new Date().toLocaleString();
+    const metadataName = user.user_metadata && user.user_metadata.full_name;
+    let displayName = metadataName || formatDisplayName(userEmail);
+
     const headerUserEmail = document.getElementById("headerUserEmail");
     const profileEmail = document.getElementById("profileEmail");
     const sessionEmail = document.getElementById("sessionEmail");
     const profileName = document.getElementById("profileName");
     const userAvatar = document.getElementById("userAvatar");
     const loginTimeEl = document.getElementById("loginTime");
+    const loginHistoryList = document.getElementById("loginHistoryList");
 
-    if (headerUserEmail) headerUserEmail.textContent = userEmail;
-    if (profileEmail) profileEmail.textContent = userEmail;
-    if (sessionEmail) sessionEmail.textContent = userEmail;
-    if (profileName) profileName.textContent = displayName;
-    if (userAvatar) userAvatar.textContent = displayName.charAt(0).toUpperCase();
-    if (loginTimeEl) loginTimeEl.textContent = loginTime;
+    function updateProfileUI(name, email, signedInLabel) {
+      if (headerUserEmail) headerUserEmail.textContent = email;
+      if (profileEmail) profileEmail.textContent = email;
+      if (sessionEmail) sessionEmail.textContent = email;
+      if (profileName) profileName.textContent = name;
+      if (userAvatar) userAvatar.textContent = name.charAt(0).toUpperCase();
+      if (loginTimeEl && signedInLabel) loginTimeEl.textContent = signedInLabel;
+    }
+
+    updateProfileUI(displayName, userEmail, loginTime);
+
+    // Fetch real profile row from public.profiles (best-effort)
+    try {
+      const profiles = await supabaseRequest(
+        "/rest/v1/profiles?id=eq." + encodeURIComponent(user.id) + "&select=full_name,email,last_login_at",
+        {
+          method: "GET",
+          accessToken: accessToken
+        }
+      );
+      if (Array.isArray(profiles) && profiles.length > 0) {
+        const profile = profiles[0];
+        if (profile.full_name) {
+          displayName = profile.full_name;
+        }
+        const signedInAt = profile.last_login_at
+          ? new Date(profile.last_login_at).toLocaleString()
+          : loginTime;
+        updateProfileUI(displayName, profile.email || userEmail, signedInAt);
+      }
+    } catch (_err) {
+      // Keep Auth user values if optional profiles table is missing
+    }
+
+    // Fetch recent login activity from public.login_logs (best-effort)
+    if (loginHistoryList) {
+      try {
+        const logs = await supabaseRequest(
+          "/rest/v1/login_logs?user_id=eq." + encodeURIComponent(user.id) + "&select=email,logged_in_at&order=logged_in_at.desc&limit=5",
+          {
+            method: "GET",
+            accessToken: accessToken
+          }
+        );
+
+        loginHistoryList.textContent = "";
+        if (Array.isArray(logs) && logs.length > 0) {
+          logs.forEach(function (entry) {
+            const li = document.createElement("li");
+            li.className = "history-item";
+
+            const emailSpan = document.createElement("span");
+            emailSpan.className = "history-email";
+            emailSpan.textContent = entry.email || userEmail;
+
+            const timeSpan = document.createElement("span");
+            timeSpan.className = "history-time";
+            timeSpan.textContent = entry.logged_in_at
+              ? new Date(entry.logged_in_at).toLocaleString()
+              : "-";
+
+            li.appendChild(emailSpan);
+            li.appendChild(timeSpan);
+            loginHistoryList.appendChild(li);
+          });
+        } else {
+          const li = document.createElement("li");
+          li.className = "history-empty";
+          li.textContent = "No login activity recorded yet.";
+          loginHistoryList.appendChild(li);
+        }
+      } catch (_err) {
+        loginHistoryList.textContent = "";
+        const li = document.createElement("li");
+        li.className = "history-empty";
+        li.textContent = "Login history table is not configured yet.";
+        loginHistoryList.appendChild(li);
+      }
+    }
 
     // Attach logout handler to both logout buttons
     const logoutButton = document.getElementById("logoutButton");
     const logoutButtonSecondary = document.getElementById("logoutButtonSecondary");
+    let loggingOut = false;
 
-    function handleLogout() {
-      // Clear the login session from sessionStorage
-      sessionStorage.removeItem(SESSION_KEYS.isLoggedIn);
-      sessionStorage.removeItem(SESSION_KEYS.userEmail);
-      sessionStorage.removeItem(SESSION_KEYS.loginTime);
+    async function handleLogout() {
+      if (loggingOut) return;
+      loggingOut = true;
 
-      // Set one-time flag so index.html displays the logout success message
+      if (logoutButton) logoutButton.disabled = true;
+      if (logoutButtonSecondary) logoutButtonSecondary.disabled = true;
+
+      const token = getStoredAccessToken();
+      if (token) {
+        try {
+          await supabaseRequest("/auth/v1/logout", {
+            method: "POST",
+            accessToken: token
+          });
+        } catch (_err) {
+          // Always clear local session even if network logout fails
+        }
+      }
+
+      clearAuthSession();
       sessionStorage.setItem(SESSION_KEYS.logoutSuccess, "true");
-
-      // Redirect back to the Login Page
       window.location.replace("index.html");
     }
 
